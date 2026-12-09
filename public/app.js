@@ -120,6 +120,7 @@ const state = {
   playbackCompletionTimer: null,
   playbackProgressTimers: new Set(),
   bufferReportTimer: null,
+  wsPingTimer: null,
 
   // 浏览器侧自适应 RMS 打断（按 AudioWorklet 真实音频帧持续时间判定）
   bargeInRmsThreshold: 0.12,
@@ -691,6 +692,7 @@ function connectWs() {
   };
   socket.onclose = () => {
     log("warn", "WebSocket 已关闭");
+    teardownAudio();
     if (state.sessionState !== "closed" && state.sessionState !== "error") setSessionState("closed");
   };
   socket.onerror = () => log("error", "WebSocket 错误");
@@ -705,6 +707,9 @@ function handleServerEvent(evt) {
 
     case "ready":
       log("event", `会话就绪 sessionId=${evt.sessionId} micProfile=${evt.micProfile ?? state.micProfile}`);
+      break;
+
+    case "pong":
       break;
 
     case "user_transcript":
@@ -854,6 +859,20 @@ function handleServerEvent(evt) {
 // ============ 开始 / 结束 ============
 async function startSession() {
   try {
+    teardownAudio();
+    if (state.socket) {
+      try { state.socket.close(); } catch { /* noop */ }
+      state.socket = null;
+    }
+    state.userFinalText = "";
+    state.userStreamingText = "";
+    state.assistantFinalText = "";
+    state.assistantStreamingText = "";
+    els.userText.textContent = "";
+    els.userSub.textContent = "(等待说话…)";
+    els.assistantText.textContent = "";
+    els.assistantSub.textContent = "(等待回复…)";
+
     setSessionState("connecting");
     log("info", "初始化音频（需要用户手势）");
     connectWs();
@@ -865,11 +884,19 @@ async function startSession() {
       const bufferMs = Math.max(0, (state.nextPlayTime - state.playbackContext.currentTime) * 1000);
       state.socket.send(JSON.stringify({ type: "buffer_level", ms: Math.round(bufferMs) }));
     }, 200);
+    // 20s 应用层 ping 保活，防止移动浏览器或反向代理静默断连
+    state.wsPingTimer = setInterval(() => {
+      if (state.socket?.readyState !== WebSocket.OPEN) return;
+      try {
+        state.socket.send(JSON.stringify({ type: "ping" }));
+      } catch { /* noop */ }
+    }, 20_000);
     state.socket.send(JSON.stringify({ type: "client_ready", micProfile: state.micProfile }));
     log("info", "浏览器音频链路就绪，已发送 client_ready，等待会话激活");
   } catch (err) {
     log("error", `启动失败: ${err.message}`);
     try { state.socket?.close(); } catch { /* noop */ }
+    state.socket = null;
     setSessionState("error");
     teardownAudio();
   }
@@ -925,6 +952,7 @@ function sendText(text) {
 
 function teardownAudio() {
   if (state.bufferReportTimer) { clearInterval(state.bufferReportTimer); state.bufferReportTimer = null; }
+  if (state.wsPingTimer) { clearInterval(state.wsPingTimer); state.wsPingTimer = null; }
   clearPlaybackAckTimers();
   stopAllPlayback();
   try { state.pc1?.close(); } catch { /* noop */ }
@@ -957,6 +985,7 @@ function teardownAudio() {
   state.aiPlaying = false;
   state.activeAudioTurnId = null;
   state.interrupted = false;
+  state.interruptedDropCount = 0;
   state.holdToTalkActive = false;
   state.spaceHoldActive = false;
   state.eotState = null;
@@ -966,10 +995,12 @@ function teardownAudio() {
   state.noisyPreRoll = [];
   state.noisySpeechConsecutiveMs = 0;
   state.noisyGateOpenUntil = 0;
+  state.noisyGateLastOpen = state.micProfile !== "noisy";
   state.speechActivityHighMs = 0;
   state.lastSpeechActivitySentAt = 0;
   state.totalAiPlaybackMs = 0;
   state.aiPlaybackStartTs = 0;
+  state.micGateLastRms = 0;
   state.whoTalking = null;
   els.holdToTalk?.classList.remove("holding");
   els.userSub?.classList.remove("eot-waiting");

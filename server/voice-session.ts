@@ -4,13 +4,13 @@
  * 核心特性：
  *   - **麦克风常开 + 抗噪近场门限**：浏览器侧 WebRTC loopback AEC 消除外放回声，
  *     安静模式直通、抗噪模式经近场动态 RMS 门限过滤远场广播与环境人声。
- *   - **Hybrid EOT（自适应中文话轮判定）**：解耦 Fun-ASR 750ms 流式分句与话轮提交，
+ *   - **Hybrid EOT（自适应中文话轮判定）**：解耦 Fun-ASR 650ms 流式分句与话轮提交，
  *     结合标点/延续词/长发言动量、浏览器起声信号（user_speech_activity）与按住长发言（eot_hold），
  *     消除长句中途思考停顿导致的误抢答。
  *   - **思考期 & 早期播报软回滚 + 零损耗拼接**：在尚未播报或刚开播 <1.2s 时用户继续补充，
  *     静默回滚并把前段与续说无缝拼接为一轮完整发言；配合事务式历史（commitTurn）保证上下文零污染。
- *   - **turn-scoped 编排 + 流控 + ASR 空闲保活**：独立 Agent/TTS AbortController、turnId 过期保护、
- *     浏览器播放水位滞回节流与静音保活帧。
+ *   - **turn-scoped 编排 + 流控 + 双向保活**：独立 Agent/TTS AbortController、turnId 过期保护、
+ *     浏览器播放水位滞回节流、Fun-ASR 静音保活帧与 20s 双向 WebSocket ping/pong 保活。
  *
  * Browser ↔ Server 协议（单 WS）：
  *   收到 binary  = 上行 PCM16 16kHz  → 转发 Fun-ASR
@@ -150,6 +150,7 @@ export type EotStatusState = "waiting" | "holding" | "committed";
 
 export type VoiceSessionEvent =
   | { type: "ready"; sessionId: string; micProfile: MicProfile }
+  | { type: "pong" }
   | { type: "status"; state: VoiceSessionState }
   | { type: "user_transcript"; text: string; final: boolean; sentenceId?: number }
   | { type: "eot_status"; state: EotStatusState; text: string; waitMs: number }
@@ -232,6 +233,7 @@ export class VoiceSession {
 
   private static readonly SILENT_FRAME_40MS = Buffer.alloc(1280);
 
+  private closeReason = "unknown";
   // ASR 输入诊断（按实际帧长统计；AEC 残余/噪声调试用）
   private asrDiag: AsrInputDiagnostics;
   // 浏览器播放队列深度（ms），由浏览器周期上报；服务端据此节流 TTS PCM
@@ -242,6 +244,11 @@ export class VoiceSession {
   private readonly bufferLowMs: number;
   private lifetimeTimer: ReturnType<typeof setTimeout> | null = null;
   private asrKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private wsKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+
+  get lastCloseReason(): string {
+    return this.closeReason;
+  }
 
   constructor(
     socket: WebSocket,
@@ -348,8 +355,29 @@ export class VoiceSession {
     }, 5000);
     this.asrKeepaliveTimer.unref();
 
+    // 20s 标准 WebSocket ping 保活，防止移动网络 / 反向代理静默断连
+    this.wsKeepaliveTimer = setInterval(() => {
+      if (this.closed) return;
+      if (this.socket.readyState === this.socket.OPEN && typeof this.socket.ping === "function") {
+        try {
+          this.socket.ping();
+        } catch {
+          /* noop */
+        }
+      }
+    }, 20_000);
+    this.wsKeepaliveTimer.unref();
+
+    const maxMinutes = Math.max(1, Math.round(this.config.sessionMaxMs / 60_000));
     this.lifetimeTimer = setTimeout(() => {
-      if (!this.closed) this.markClosed("max_lifetime");
+      if (!this.closed) {
+        this.emit({
+          type: "error",
+          code: "session_timeout",
+          message: `本次语音会话已达 ${maxMinutes} 分钟时长上限，重新点击圆圈即可开启新一轮对话。`,
+        });
+        this.markClosed("max_lifetime");
+      }
     }, this.config.sessionMaxMs);
     this.lifetimeTimer.unref();
   }
@@ -372,6 +400,7 @@ export class VoiceSession {
 
     switch (cmd.type) {
       case "ping":
+        this.emit({ type: "pong" });
         break;
       case "client_ready":
         if (cmd.micProfile === "noisy" || cmd.micProfile === "quiet") {
@@ -1010,7 +1039,16 @@ export class VoiceSession {
   private markClosed(reason: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.closeReason = reason;
     this.clearEotTimers();
+    this.pendingSegments = [];
+    this.currentPartialText = "";
+    this.earlyRollbackStash = null;
+    this.activeTurnUserText = null;
+    this.generatedTextForTurn = "";
+    this.pendingAssistantText = null;
+    this.audioSegments.clear();
+    this.browserBufferMs = 0;
     if (this.lifetimeTimer) {
       clearTimeout(this.lifetimeTimer);
       this.lifetimeTimer = null;
@@ -1018,6 +1056,10 @@ export class VoiceSession {
     if (this.asrKeepaliveTimer) {
       clearInterval(this.asrKeepaliveTimer);
       this.asrKeepaliveTimer = null;
+    }
+    if (this.wsKeepaliveTimer) {
+      clearInterval(this.wsKeepaliveTimer);
+      this.wsKeepaliveTimer = null;
     }
     this.cancelCurrentTurn("superseded");
     const agent = this.agent;

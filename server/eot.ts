@@ -2,9 +2,9 @@
  * eot.ts — 自适应中文话轮结束（End-of-Turn）判定与语句拼接器。
  *
  * 将「流式 ASR 断句（Fun-ASR sentence_end）」与「话轮提交（Turn Commit）」解耦：
- *   - ASR 保持低延迟流式（~750ms 静音出分句），保证字幕实时；
+ *   - ASR 保持低延迟流式（~650ms 静音出分句），保证字幕实时；
  *   - EOT 控制器根据当前已累积语句的标点、语义完整性、中文延续词/语气词及长发言动量，
- *     动态给出 300ms / 850ms / 1650ms（含动量加成上限 2200ms）的等待宽限期；
+ *     动态给出 180ms / 650ms / 1350ms（含 +350ms 动量加成，上限 1900ms）的等待宽限期；
  *   - 任意新语音活动或非最终 ASR 字幕到来时立即重置计时器，零信息损耗拼接完整发言。
  */
 
@@ -25,11 +25,11 @@ export interface EotDecision {
 }
 
 export const DEFAULT_EOT_CONFIG: EotConfig = {
-  completeMs: 300,
-  mediumMs: 850,
-  incompleteMs: 1650,
-  monologueBoostMs: 400,
-  maxWaitMs: 2200,
+  completeMs: 180,
+  mediumMs: 650,
+  incompleteMs: 1350,
+  monologueBoostMs: 350,
+  maxWaitMs: 1900,
 };
 
 /** 仅由单一叹词/犹豫词组成的噪声片段（在无前序语句时丢弃，不触发 LLM）。 */

@@ -32,7 +32,7 @@ const { OpenAIChatAgent } = await import("../server/agents/openai-chat-agent.ts"
 const { VoiceSession } = await import("../server/voice-session.ts");
 const { loadConfig } = await import("../server/config.ts");
 
-test("evaluateChineseEot: complete Chinese questions & statements commit fast (~300ms)", () => {
+test("evaluateChineseEot: complete Chinese questions & statements commit fast (~180ms)", () => {
   const cases = [
     "VoxKit 是开源的吗？",
     "帮我介绍一下它的架构。",
@@ -48,11 +48,11 @@ test("evaluateChineseEot: complete Chinese questions & statements commit fast (~
       "complete",
       `expected complete for: ${text} (got ${decision.classification}: ${decision.reason})`,
     );
-    assert.equal(decision.waitMs, 300);
+    assert.equal(decision.waitMs, 180);
   }
 });
 
-test("evaluateChineseEot: incomplete Chinese continuation cues & fillers hold long (~1650ms)", () => {
+test("evaluateChineseEot: incomplete Chinese continuation cues & fillers hold long (~1350ms)", () => {
   const cases = [
     "我想问一下，就是那个",
     "我想问一下，就是那个。",
@@ -74,11 +74,11 @@ test("evaluateChineseEot: incomplete Chinese continuation cues & fillers hold lo
       "incomplete",
       `expected incomplete for: ${text} (got ${decision.classification}: ${decision.reason})`,
     );
-    assert.equal(decision.waitMs, 1650);
+    assert.equal(decision.waitMs, 1350);
   }
 });
 
-test("evaluateChineseEot: medium pause punctuation / short lead-ins wait ~850ms", () => {
+test("evaluateChineseEot: medium pause punctuation / short lead-ins wait ~650ms", () => {
   const cases = [
     "今天天气不错，",
     "今天天气不错",
@@ -92,25 +92,25 @@ test("evaluateChineseEot: medium pause punctuation / short lead-ins wait ~850ms"
       "medium",
       `expected medium for: ${text} (got ${decision.classification}: ${decision.reason})`,
     );
-    assert.equal(decision.waitMs, 850);
+    assert.equal(decision.waitMs, 650);
   }
 });
 
-test("evaluateChineseEot: monologue momentum adds +400ms when >= 2 segments, capped at 2200ms", () => {
+test("evaluateChineseEot: monologue momentum adds +350ms when >= 2 segments, capped at 1900ms", () => {
   const incompleteBoosted = evaluateChineseEot("我想问一下，就是那个", 2);
   assert.equal(incompleteBoosted.classification, "incomplete");
-  assert.equal(incompleteBoosted.waitMs, 2050);
+  assert.equal(incompleteBoosted.waitMs, 1700);
 
   const capped = evaluateChineseEot("我想问一下，就是那个", 3, {
-    incompleteMs: 2000,
-    monologueBoostMs: 500,
-    maxWaitMs: 2200,
+    incompleteMs: 1700,
+    monologueBoostMs: 400,
+    maxWaitMs: 1900,
   });
-  assert.equal(capped.waitMs, 2200);
+  assert.equal(capped.waitMs, 1900);
 
   const completeBoosted = evaluateChineseEot("我想问一下，就是那个，VoxKit 是开源的吗？", 2);
   assert.equal(completeBoosted.classification, "complete");
-  assert.equal(completeBoosted.waitMs, 700);
+  assert.equal(completeBoosted.waitMs, 530);
 });
 
 test("isStandaloneFiller: drops lone hesitation fillers but preserves valid short answers", () => {
@@ -408,4 +408,30 @@ test("VoiceSession: early-speaking barge-in soft-rolls back & stitches; late bar
   assert.equal(late.commits[0].userText, "介绍一下回声消除。");
   assert.equal(late.commits[0].assistantText, "VoxKit 通过浏览器内 WebRTC 自环消除回声。");
   late.session.forceClose("test_done");
+});
+
+test("VoiceSession: responds to ping with pong, tracks lastCloseReason, and resets buffers on close", () => {
+  const ctx = createFakeSession();
+  ctx.sendClientJson({ type: "ping" });
+  assert.ok(ctx.sentEvents.some((e) => e.type === "pong"));
+
+  ctx.triggerAsr("我想问一下，就是那个", true, 1);
+  ctx.session.forceClose("user_stop");
+
+  assert.equal(ctx.session.lastCloseReason, "user_stop");
+  assert.equal(ctx.session.isActive, false);
+  assert.deepEqual(ctx.session.pendingSegments, []);
+  assert.equal(ctx.session.currentPartialText, "");
+  assert.equal(ctx.session.earlyRollbackStash, null);
+  assert.equal(ctx.session.audioSegments.size, 0);
+});
+
+test("loadConfig: ships balanced trimmed EOT and Fun-ASR silence defaults", () => {
+  const cfg = loadConfig();
+  assert.equal(cfg.asrMaxSentenceSilenceMs, 650);
+  assert.equal(cfg.eotCompleteMs, 180);
+  assert.equal(cfg.eotMediumMs, 650);
+  assert.equal(cfg.eotIncompleteMs, 1350);
+  assert.equal(cfg.eotMonologueBoostMs, 350);
+  assert.equal(cfg.eotMaxWaitMs, 1900);
 });

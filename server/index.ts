@@ -142,7 +142,10 @@ wss.on("connection", (socket, req) => {
   socket.on("close", () => {
     session.onBrowserClose();
     activeSessions.delete(session);
-    console.log(`[voice-session] ${session.id} closed (active=${activeSessions.size})`);
+    const durationSec = ((Date.now() - session.createdAt) / 1000).toFixed(1);
+    console.log(
+      `[voice-session] ${session.id} closed (reason=${session.lastCloseReason}, durationSec=${durationSec}, active=${activeSessions.size})`,
+    );
   });
   socket.on("error", (err) => {
     console.error(`[voice-session] ${session.id} socket error:`, err.message);

@@ -13,8 +13,8 @@
 **VoxKit 用全链路可控的三段流式级联，在普通浏览器里做出接近 Omni 模型的自然全双工体验——并专门攻克中文长句思考停顿抢答与嘈杂现场误唤醒难题：**
 
 - 🧠 **Hybrid EOT 自适应中文话轮判定（长句停顿不抢答、短问句不拖沓）** —
-  - 解耦 Fun-ASR 实时流式断句（`750ms` 静音出分句，关闭 `multi_threshold_mode_enabled` 避免连续讲话被切碎）与服务端话轮提交；
-  - `server/eot.ts` 根据标点、中文延续词/连词（`就是/然后/但是/那个/我想问一下…`）、悬挂介词/未闭合括号与多分句长发言动量（`+400ms`，上限 `2200ms`），动态给出 `300ms / 850ms / 1650ms` 等待宽限，并自动过滤孤立叹词（`嗯/啊/呃`）；
+  - 解耦 Fun-ASR 实时流式断句（`650ms` 静音出分句，关闭 `multi_threshold_mode_enabled` 避免连续讲话被切碎）与服务端话轮提交；
+  - `server/eot.ts` 根据标点、中文延续词/连词（`就是/然后/但是/那个/我想问一下…`）、悬挂介词/未闭合括号与多分句长发言动量（`+350ms`，上限 `1900ms`），动态给出 `180ms / 650ms / 1350ms` 等待宽限，并自动过滤孤立叹词（`嗯/啊/呃`）；
   - 浏览器侧起声信号（`user_speech_activity`）在 ASR 首字起振前即时冻结倒计时；提供 **「按住长发言」按钮 / 长按 `Space` 键**（`eot_hold`），适合无上限长段思考发言。
 - 🧵 **零损耗语句拼接 & 事务式历史（Zero-Loss Utterance Stitching + Transactional History）** —
   - 思考期（尚未播报音频）或早期播报（`<1.2s`）内用户继续补充时，静默软回滚当前轮次并将前后文无缝拼接为**一轮完整发言**（含误加句号柔和化为逗号）；
@@ -25,7 +25,7 @@
 - 🎧 **不戴耳机也能全双工（WebRTC Loopback AEC）** — 不直接把 TTS PCM 输出到 `AudioContext.destination`，而是经 `MediaStreamDestination → pc1 ↔ pc2 → <audio>` 在浏览器内部建立 WebRTC 自环，让 Chrome AEC3 将 AI 外放识别为远端参考音轨，从常开麦克风中自动消除回声。
 - ⚡ **双层自适应随时打断（Barge-In） & 滞回流控** —
   - 在 `AudioWorklet` 真实音频帧节拍（40ms）上运行 **滑动窗口 P75 自适应基线 × AEC 冷启动指数衰减系数**，确认真人开口瞬间通过 `mixerGain` 静音并丢弃在途 PCM，同时通知服务端中止生成；
-  - 浏览器每 200ms 上报播放队列水位，服务端按 `1200ms / 700ms` 滞回节流，并内置 Fun-ASR 空闲保活静音帧。
+  - 浏览器每 200ms 上报播放队列水位，服务端按 `1200ms / 700ms` 滞回节流；内置 Fun-ASR 空闲静音保活帧与 **20s 双向 WebSocket `ping`/`pong` 保活**（含会话关闭原因与持续时长诊断日志），防止移动网络或反向代理静默断连。
 - 🧩 **极简可插拔 `VoiceAgent` 接口 & 极轻核心依赖** — 服务端运行时仅依赖 `ws` + Node.js ≥ 22 原生能力，开箱即跑，轻松接入任意 OpenAI 兼容 LLM 或完整 Agent 框架（见 [`examples/pi-agent/`](./examples/pi-agent/)）。
 
 ---
@@ -38,9 +38,9 @@ Browser Mic (16kHz PCM16, AudioWorklet 40ms, AEC=on, AGC=off)
   │  WS binary (up) + client_ready / user_speech_activity / eot_hold / mic_profile
   ▼
 VoxKit Server (/ws)
-  ├──► Fun-ASR Realtime WS (750ms VAD, multi_threshold=false, heartbeat=true + 空闲保活)
+  ├──► Fun-ASR Realtime WS (650ms VAD, multi_threshold=false, heartbeat=true + 空闲保活)
   │      │ partial → 实时字幕 + 冻结 EOT + 思考期软回滚
-  │      │ sentence_end → Adaptive Chinese EOT (300ms / 850ms / 1650ms + 长发言动量)
+  │      │ sentence_end → Adaptive Chinese EOT (180ms / 650ms / 1350ms + 长发言动量)
   │      ▼
   │    Utterance Stitcher（零损耗拼接 + 早期播报 2.5s 回滚拼接窗口）
   │      ▼
@@ -149,7 +149,7 @@ export interface VoiceAgent {
 | 分组 | 关键环境变量 | 说明 |
 |---|---|---|
 | 服务 | `PORT` / `SESSION_MAX_MS` | HTTP/WS 端口（默认 `7210`）与单会话最大时长 |
-| ASR | `DASHSCOPE_API_KEY` / `ASR_MODEL` / `ASR_MAX_SENTENCE_SILENCE_MS` / `ASR_SPEECH_NOISE_THRESHOLD` / `ASR_NOISY_SPEECH_NOISE_THRESHOLD` | Fun-ASR 实时分句（默认 `750ms`）与安静/抗噪两档噪声阈值（`0.35 / 0.65`） |
+| ASR | `DASHSCOPE_API_KEY` / `ASR_MODEL` / `ASR_MAX_SENTENCE_SILENCE_MS` / `ASR_SPEECH_NOISE_THRESHOLD` / `ASR_NOISY_SPEECH_NOISE_THRESHOLD` | Fun-ASR 实时分句（默认 `650ms`）与安静/抗噪两档噪声阈值（`0.35 / 0.65`） |
 | EOT | `EOT_COMPLETE_MS` / `EOT_MEDIUM_MS` / `EOT_INCOMPLETE_MS` / `EOT_MONOLOGUE_BOOST_MS` / `EOT_MAX_WAIT_MS` / `EOT_HOLD_RELEASE_MS` / `EOT_EARLY_BARGE_IN_MS` / `EOT_STITCH_WINDOW_MS` | 自适应中文 EOT 分类宽限、长发言动量、按住长发言与软回滚拼接窗口 |
 | 抗噪门限 | `NOISY_GATE_FLOOR_RMS` / `NOISY_GATE_AMBIENT_MULTIPLIER` / `NOISY_GATE_PRE_ROLL_MS` / `NOISY_GATE_HANGOVER_MS` / `SPEECH_ACTIVITY_RMS_THRESHOLD` | 浏览器近场动态 RMS 门限、预录/尾音保护与起声检测阈值 |
 | Agent | `AGENT_TYPE` / `AGENT_BASE_URL` / `AGENT_API_KEY` / `AGENT_MODEL` / `AGENT_SYSTEM_PROMPT_FILE` | OpenAI 兼容 LLM（事务式历史）与自定义人设提示词 |

@@ -87,7 +87,7 @@ export function loadConfig(): VoxKitConfig {
     asrModel: process.env.ASR_MODEL ?? "fun-asr-realtime-2026-02-28",
     asrSampleRate: Number(process.env.ASR_SAMPLE_RATE ?? 16_000),
     asrLanguageHints: (process.env.ASR_LANGUAGE_HINTS ?? "zh").split(",").map((s) => s.trim()).filter(Boolean),
-    asrMaxSentenceSilenceMs: Number(process.env.ASR_MAX_SENTENCE_SILENCE_MS ?? 750),
+    asrMaxSentenceSilenceMs: Number(process.env.ASR_MAX_SENTENCE_SILENCE_MS ?? 650),
     asrSpeechNoiseThreshold:
       process.env.ASR_SPEECH_NOISE_THRESHOLD !== undefined
         ? Number(process.env.ASR_SPEECH_NOISE_THRESHOLD)
@@ -97,11 +97,11 @@ export function loadConfig(): VoxKitConfig {
         ? Number(process.env.ASR_NOISY_SPEECH_NOISE_THRESHOLD)
         : 0.65,
 
-    eotCompleteMs: Number(process.env.EOT_COMPLETE_MS ?? 300),
-    eotMediumMs: Number(process.env.EOT_MEDIUM_MS ?? 850),
-    eotIncompleteMs: Number(process.env.EOT_INCOMPLETE_MS ?? 1650),
-    eotMonologueBoostMs: Number(process.env.EOT_MONOLOGUE_BOOST_MS ?? 400),
-    eotMaxWaitMs: Number(process.env.EOT_MAX_WAIT_MS ?? 2200),
+    eotCompleteMs: Number(process.env.EOT_COMPLETE_MS ?? 180),
+    eotMediumMs: Number(process.env.EOT_MEDIUM_MS ?? 650),
+    eotIncompleteMs: Number(process.env.EOT_INCOMPLETE_MS ?? 1350),
+    eotMonologueBoostMs: Number(process.env.EOT_MONOLOGUE_BOOST_MS ?? 350),
+    eotMaxWaitMs: Number(process.env.EOT_MAX_WAIT_MS ?? 1900),
     eotHoldReleaseMs: Number(process.env.EOT_HOLD_RELEASE_MS ?? 150),
     eotEarlyBargeInMs: Number(process.env.EOT_EARLY_BARGE_IN_MS ?? 1200),
     eotStitchWindowMs: Number(process.env.EOT_STITCH_WINDOW_MS ?? 2500),
