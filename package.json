@@ -31,7 +31,8 @@
   "scripts": {
     "dev": "tsx watch server/index.ts",
     "start": "tsx server/index.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/eot.test.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

@@ -1,7 +1,7 @@
 /**
  * config.ts — voxkit 配置。
  *
- * 三段级联：Fun-ASR（阿里云百炼）+ VoiceAgent（默认 OpenAI 兼容 LLM）+ CosyVoice（阿里云百炼）。
+ * 三段级联：Fun-ASR（阿里云百炼）+ 自适应中文 EOT + VoiceAgent（默认 OpenAI 兼容 LLM）+ CosyVoice（阿里云百炼）。
  * 所有可调参数都在这里，通过环境变量覆盖（见 .env.example）。
  */
 
@@ -21,7 +21,25 @@ export interface VoxKitConfig {
   asrSampleRate: number;
   asrLanguageHints: string[];
   asrMaxSentenceSilenceMs: number;
-  asrSpeechNoiseThreshold?: number;
+  asrSpeechNoiseThreshold: number;
+  asrNoisySpeechNoiseThreshold: number;
+
+  // === 自适应中文 EOT 与零损耗拼接参数 ===
+  eotCompleteMs: number;
+  eotMediumMs: number;
+  eotIncompleteMs: number;
+  eotMonologueBoostMs: number;
+  eotMaxWaitMs: number;
+  eotHoldReleaseMs: number;
+  eotEarlyBargeInMs: number;
+  eotStitchWindowMs: number;
+
+  // === 客户端抗噪近场门限（经 /api/capability 下发） ===
+  noisyGateFloorRms: number;
+  noisyGateAmbientMultiplier: number;
+  noisyGatePreRollMs: number;
+  noisyGateHangoverMs: number;
+  speechActivityRmsThreshold: number;
 
   // === CosyVoice 流式 TTS（与 ASR 共用 DASHSCOPE_API_KEY） ===
   cosyvoiceModel: string;
@@ -69,10 +87,30 @@ export function loadConfig(): VoxKitConfig {
     asrModel: process.env.ASR_MODEL ?? "fun-asr-realtime-2026-02-28",
     asrSampleRate: Number(process.env.ASR_SAMPLE_RATE ?? 16_000),
     asrLanguageHints: (process.env.ASR_LANGUAGE_HINTS ?? "zh").split(",").map((s) => s.trim()).filter(Boolean),
-    asrMaxSentenceSilenceMs: Number(process.env.ASR_MAX_SENTENCE_SILENCE_MS ?? 600),
-    asrSpeechNoiseThreshold: process.env.ASR_SPEECH_NOISE_THRESHOLD !== undefined
-      ? Number(process.env.ASR_SPEECH_NOISE_THRESHOLD)
-      : 0.5,
+    asrMaxSentenceSilenceMs: Number(process.env.ASR_MAX_SENTENCE_SILENCE_MS ?? 750),
+    asrSpeechNoiseThreshold:
+      process.env.ASR_SPEECH_NOISE_THRESHOLD !== undefined
+        ? Number(process.env.ASR_SPEECH_NOISE_THRESHOLD)
+        : 0.35,
+    asrNoisySpeechNoiseThreshold:
+      process.env.ASR_NOISY_SPEECH_NOISE_THRESHOLD !== undefined
+        ? Number(process.env.ASR_NOISY_SPEECH_NOISE_THRESHOLD)
+        : 0.65,
+
+    eotCompleteMs: Number(process.env.EOT_COMPLETE_MS ?? 300),
+    eotMediumMs: Number(process.env.EOT_MEDIUM_MS ?? 850),
+    eotIncompleteMs: Number(process.env.EOT_INCOMPLETE_MS ?? 1650),
+    eotMonologueBoostMs: Number(process.env.EOT_MONOLOGUE_BOOST_MS ?? 400),
+    eotMaxWaitMs: Number(process.env.EOT_MAX_WAIT_MS ?? 2200),
+    eotHoldReleaseMs: Number(process.env.EOT_HOLD_RELEASE_MS ?? 150),
+    eotEarlyBargeInMs: Number(process.env.EOT_EARLY_BARGE_IN_MS ?? 1200),
+    eotStitchWindowMs: Number(process.env.EOT_STITCH_WINDOW_MS ?? 2500),
+
+    noisyGateFloorRms: Number(process.env.NOISY_GATE_FLOOR_RMS ?? 0.028),
+    noisyGateAmbientMultiplier: Number(process.env.NOISY_GATE_AMBIENT_MULTIPLIER ?? 2.6),
+    noisyGatePreRollMs: Number(process.env.NOISY_GATE_PRE_ROLL_MS ?? 240),
+    noisyGateHangoverMs: Number(process.env.NOISY_GATE_HANGOVER_MS ?? 300),
+    speechActivityRmsThreshold: Number(process.env.SPEECH_ACTIVITY_RMS_THRESHOLD ?? 0.022),
 
     cosyvoiceModel: process.env.COSYVOICE_MODEL ?? "cosyvoice-v3-flash",
     cosyvoiceVoice: process.env.COSYVOICE_VOICE ?? "longanhuan",

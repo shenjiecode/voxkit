@@ -9,26 +9,25 @@
  * 数据路径：
  *   VoxKit Server ──WS──►  wss://dashscope.aliyuncs.com/api-ws/v1/inference/
  *
- *   1. run-task 启动持续识别（duplex 流式）
+ *   1. run-task 启动持续识别（duplex 流式，关闭 multi_threshold_mode_enabled 避免连续讲话被强制切碎）
  *   2. 等待 task-started
- *   3. 持续发送二进制 PCM16LE 16kHz 帧（每帧约 100ms = 3200 字节）
+ *   3. 持续发送二进制 PCM16LE 16kHz 帧（每帧约 40ms = 1280 字节）
  *   4. 接收 result-generated：
- *        - payload.result.sentence.definite = false  → 临时字幕（只展示，不入库）
- *        - payload.result.sentence.definite = true   → 最终句子（正式提交 UserTurn）
+ *        - heartbeat / 空文本直接静默过滤，不干扰上层 EOT 计时器
+ *        - sentence_end = false → 临时字幕（展示 + 冻结 EOT 倒计时）
+ *        - sentence_end = true  → 最终分句（交由自适应 EOT 控制器聚合后提交）
  *   5. 关闭时发 finish-task，等 task-finished。
- *
- * Fun-ASR 不负责 LLM / TTS / 打断，只负责把"用户说的话"实时变成文字。
  */
 
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 
-const FUN_ASR_ENDPOINT = "wss://dashscope.aliyuncs.com/api-ws/v1/inference/";
+const DEFAULT_FUN_ASR_ENDPOINT = "wss://dashscope.aliyuncs.com/api-ws/v1/inference/";
 
 export interface FunAsrSentence {
   sentenceId: number;
   text: string;
-  definite: boolean; // true = sentence_end（最终）
+  definite: boolean; // true = sentence_end（最终分句）
   beginTime?: number;
   endTime?: number;
 }
@@ -42,11 +41,12 @@ export type FunAsrEvent =
 
 export interface FunAsrOptions {
   apiKey: string;
+  endpoint?: string;
   model: string;
   sampleRate: number;
   languageHints: string[];
   maxSentenceSilenceMs: number;
-  speechNoiseThreshold?: number; // [-1,1]，越高越多声音被判为噪声（默认不传）
+  speechNoiseThreshold?: number; // [-1,1]，越高越多声音被判为噪声
   onEvent: (event: FunAsrEvent) => void;
   onClose: (code: number, reason: string) => void;
   onError: (error: Error) => void;
@@ -64,11 +64,12 @@ export class FunAsrClient {
 
   async connect(): Promise<void> {
     if (!this.opts.apiKey) throw new Error("DASHSCOPE_API_KEY 未配置");
-    const ws = new WebSocket(FUN_ASR_ENDPOINT, {
+    const ws = new WebSocket(this.opts.endpoint || DEFAULT_FUN_ASR_ENDPOINT, {
       headers: {
         Authorization: `bearer ${this.opts.apiKey}`,
         "X-DashScope-DataInspection": "enable",
       },
+      handshakeTimeout: 10_000,
     });
     this.ws = ws;
 
@@ -105,8 +106,9 @@ export class FunAsrClient {
           sample_rate: this.opts.sampleRate,
           language_hints: this.opts.languageHints,
           semantic_punctuation_enabled: false,
+          punctuation_prediction_enabled: true,
           max_sentence_silence: this.opts.maxSentenceSilenceMs,
-          multi_threshold_mode_enabled: true,
+          multi_threshold_mode_enabled: false,
           heartbeat: true,
           ...(this.opts.speechNoiseThreshold !== undefined
             ? { speech_noise_threshold: this.opts.speechNoiseThreshold }
@@ -189,16 +191,28 @@ export class FunAsrClient {
         return;
 
       case "result-generated": {
+        // 先过滤 heartbeat 包，避免空句子干扰 EOT 计时器
+        if (
+          payload?.output?.heartbeat ||
+          payload?.heartbeat ||
+          event?.heartbeat ||
+          payload?.output?.sentence?.heartbeat ||
+          payload?.result?.sentence?.heartbeat
+        ) {
+          return;
+        }
         // Fun-ASR sentence 路径：文档常见 payload.output.sentence；个别快照返回 payload.result.sentence
         const sentence = payload?.output?.sentence ?? payload?.result?.sentence;
         if (sentence) {
+          const text = String(sentence.text ?? "");
+          if (!text.trim()) return;
           // 官方字段名是 sentence_end（不是 definite / is_sentence_end）
           const isEnd = Boolean(sentence.sentence_end ?? sentence.definite ?? sentence.is_sentence_end ?? false);
           this.opts.onEvent({
             kind: "sentence",
             sentence: {
               sentenceId: Number(sentence.sentence_id ?? 0),
-              text: String(sentence.text ?? ""),
+              text,
               definite: isEnd,
               beginTime: sentence.begin_time,
               endTime: sentence.end_time,
@@ -206,8 +220,6 @@ export class FunAsrClient {
           });
           return;
         }
-        // heartbeat 等无 sentence 的结果直接忽略
-        if (payload?.output?.heartbeat || payload?.heartbeat) return;
         this.opts.onEvent({ kind: "raw", event: "result-generated", payload: event });
         return;
       }

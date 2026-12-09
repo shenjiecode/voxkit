@@ -8,7 +8,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">◈ VoxKit <span class="tag">full-duplex · webrtc-aec</span></div>
+    <div class="brand">◈ VoxKit <span class="tag">full-duplex · hybrid-eot · webrtc-aec</span></div>
     <div class="meta" id="capability">加载中…</div>
   </header>
 
@@ -25,6 +25,27 @@
           <span class="orb-icon" id="orbIcon">▶</span>
         </button>
         <div class="orb-label" id="orbLabel">点击开始语音对话</div>
+
+        <div class="voice-controls">
+          <div class="profile-toggle" role="group" aria-label="拾音环境模式">
+            <button type="button" id="profileQuiet" class="ctrl-pill active" title="安静室内：麦克风全频段直通">
+              安静
+            </button>
+            <button type="button" id="profileNoisy" class="ctrl-pill" title="嘈杂展厅/外放广播：启用近场动态 RMS 门限与服务端降噪">
+              抗噪
+            </button>
+          </div>
+
+          <button
+            type="button"
+            id="holdToTalk"
+            class="ctrl-hold"
+            disabled
+            title="按住按钮或空格键期间暂停 EOT 截断，适合长段思考发言，松手即发送"
+          >
+            按住长发言 <kbd>Space</kbd>
+          </button>
+        </div>
       </div>
 
       <div class="meters">
@@ -75,8 +96,8 @@
   </main>
 
   <footer class="hint">
-    三段流式级联：浏览器 PCM16 16kHz → Fun-ASR 实时字幕 → 可插拔 VoiceAgent (LLM) → CosyVoice 流式合成 PCM16 24kHz → WebRTC Loopback AEC 播放。
-    不戴耳机也可自然随时打断；非 Omni 模型，全链路可控。
+    三段流式级联：浏览器 PCM16 16kHz（可切抗噪近场门限）→ Fun-ASR 实时分句 → 自适应中文 EOT &amp; 零损耗拼接 → 可插拔 VoiceAgent (LLM) → CosyVoice 流式合成 → WebRTC Loopback AEC 播放。
+    长句中途思考停顿不抢答，不戴耳机也可随时打断；按住「按住长发言」或空格键支持无上限长段发言。
   </footer>
 
   <script src="./app.js"></script>

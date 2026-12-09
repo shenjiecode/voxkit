@@ -1,25 +1,33 @@
 /**
  * openai-chat-agent.ts — 默认 VoiceAgent 实现：OpenAI 兼容 Chat Completions 流式。
  *
- * 开箱即用，自动维护对话历史。任何 OpenAI 兼容 endpoint 都能用
- * （DeepSeek、Qwen、Kimi、Moonshot、OpenAI、本地 vLLM 等）。
+ * 开箱即用，采用**事务式对话历史（Transactional History）**：
+ *   - `runTurn()` 只读 `this.history` 快照，绝不在流式过程中或 finally 中修改历史；
+ *   - 仅当 `VoiceSession` 确认用户已听到完整回复（或中后段打断时的已播片段）后，
+ *     显式调用 `commitTurn(userText, deliveredAssistantText)` 原子写入一对对齐的 user/assistant 消息。
+ *   - 思考期软回滚（用户短暂停顿后继续补充）或早期打断对历史零污染、零并发竞态。
  *
- * system prompt 默认是"聊天搭子"，可通过 config.agentSystemPrompt 覆盖。
+ * 任何 OpenAI 兼容 endpoint 都能用（DeepSeek、Qwen、Kimi、Moonshot、OpenAI、本地 vLLM 等）。
  */
 
 import type { VoiceAgent, VoiceAgentTurnOptions } from "./voice-agent.js";
 
 export interface OpenAIChatAgentOptions {
-  baseUrl: string;       // 如 https://api.deepseek.com/v1
+  baseUrl: string;         // 如 https://api.deepseek.com/v1
   apiKey: string;
-  model: string;         // 如 deepseek-chat
-  systemPrompt?: string; // 不传则用 CHAT_BUDDY_PROMPT
+  model: string;           // 如 deepseek-chat
+  systemPrompt?: string;   // 不传则用 CHAT_BUDDY_PROMPT
+  openingPrompt?: string;  // 不传则用内置开场引导
+  temperature?: number;    // 默认 0.8
 }
 
-interface ChatMessage {
+export interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
 }
+
+export const DEFAULT_OPENING_PROMPT =
+  "（这是开场，还没有用户消息。请按你的角色自然地开始：打个招呼或起个话题。）";
 
 export const CHAT_BUDDY_PROMPT = `你是一个轻松有趣的聊天搭子，通过语音和对方聊天。
 
@@ -42,6 +50,7 @@ export const CHAT_BUDDY_PROMPT = `你是一个轻松有趣的聊天搭子，通�
 export class OpenAIChatAgent implements VoiceAgent {
   private readonly opts: Required<OpenAIChatAgentOptions>;
   private history: ChatMessage[] = [];
+  private disposed = false;
 
   constructor(opts: OpenAIChatAgentOptions) {
     this.opts = {
@@ -49,27 +58,28 @@ export class OpenAIChatAgent implements VoiceAgent {
       apiKey: opts.apiKey,
       model: opts.model,
       systemPrompt: opts.systemPrompt || CHAT_BUDDY_PROMPT,
+      openingPrompt: opts.openingPrompt || DEFAULT_OPENING_PROMPT,
+      temperature: opts.temperature ?? 0.8,
     };
   }
 
   async runTurn(opts: VoiceAgentTurnOptions): Promise<void> {
     const { userText, onText, signal } = opts;
-    if (signal.aborted) return;
+    if (signal.aborted || this.disposed) return;
 
-    // 开场（userText=null）：加一句引导 user message，让 agent 主动开口。
-    // 很多 LLM endpoint 不接受 system-only messages，必须有 user。
-    const effectiveUserText = userText ?? "（这是开场，还没有用户消息。请按你的角色自然地开始：打个招呼或起个话题。）";
-    this.history.push({ role: "user", content: effectiveUserText });
-
+    // 事务式只读快照：runTurn 绝不在流式过程中或 finally 中修改 this.history，
+    // 彻底根除并发中止导致的 [user1, user2, assistant1] 乱序与未听文本污染。
+    const effectiveUserText = userText ?? this.opts.openingPrompt;
     const messages: ChatMessage[] = [
       { role: "system", content: this.opts.systemPrompt },
       ...this.history,
+      { role: "user", content: effectiveUserText },
     ];
 
     const controller = new AbortController();
-    signal.addEventListener("abort", () => controller.abort(), { once: true });
+    const onAbort = () => controller.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
 
-    let assistantText = "";
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     try {
       const response = await fetch(`${this.opts.baseUrl}/chat/completions`, {
@@ -82,13 +92,13 @@ export class OpenAIChatAgent implements VoiceAgent {
           model: this.opts.model,
           messages,
           stream: true,
-          temperature: 0.8,
+          temperature: this.opts.temperature,
         }),
         signal: controller.signal,
       });
 
       if (!response.ok) {
-        const err = await response.json().catch(() => ({})) as any;
+        const err = (await response.json().catch(() => ({}))) as any;
         throw new Error(err?.error?.message || `LLM 请求失败 (${response.status})`);
       }
       if (!response.body) throw new Error("LLM 返回空 body");
@@ -97,7 +107,7 @@ export class OpenAIChatAgent implements VoiceAgent {
       const decoder = new TextDecoder();
       let pending = "";
       for (;;) {
-        if (signal.aborted) break;
+        if (signal.aborted || this.disposed) break;
         const { value, done } = await reader.read();
         if (done) break;
         pending += decoder.decode(value, { stream: true });
@@ -111,23 +121,50 @@ export class OpenAIChatAgent implements VoiceAgent {
             const chunk = JSON.parse(data);
             const delta = chunk?.choices?.[0]?.delta?.content;
             if (typeof delta === "string" && delta.length > 0) {
-              assistantText += delta;
               onText(delta);
             }
-          } catch { /* skip malformed */ }
+          } catch {
+            /* skip malformed */
+          }
         }
       }
     } finally {
+      signal.removeEventListener("abort", onAbort);
       if (reader) reader_release(reader);
-      if (assistantText.trim()) {
-        this.history.push({ role: "assistant", content: assistantText });
+    }
+  }
+
+  commitTurn(userText: string | null, assistantText: string): void {
+    if (this.disposed) return;
+    const trimmedAssistant = assistantText.trim();
+    if (!trimmedAssistant) return;
+    const effectiveUserText = userText ?? this.opts.openingPrompt;
+    this.history.push(
+      { role: "user", content: effectiveUserText },
+      { role: "assistant", content: trimmedAssistant },
+    );
+    if (this.history.length > 20) {
+      this.history = this.history.slice(-20);
+      while (this.history.length > 0 && this.history[0].role === "assistant") {
+        this.history.shift();
       }
     }
   }
 
-  dispose(): void { /* 无外部资源 */ }
+  getHistory(): ReadonlyArray<ChatMessage> {
+    return this.history;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.history = [];
+  }
 }
 
 function reader_release(reader: ReadableStreamDefaultReader<Uint8Array>) {
-  try { reader.releaseLock(); } catch { /* noop */ }
+  try {
+    reader.releaseLock();
+  } catch {
+    /* noop */
+  }
 }

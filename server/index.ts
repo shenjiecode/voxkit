@@ -1,8 +1,8 @@
 /**
  * index.ts — VoxKit HTTP + WebSocket 服务入口。
  *
- * 浏览器侧通过 WebRTC loopback AEC 实现免耳机回声消除与快速打断；
- * 服务端负责 ASR + VoiceAgent + TTS 三段流式级联与会话编排。
+ * 浏览器侧通过 WebRTC loopback AEC 实现免耳机回声消除、自适应打断与抗噪近场门限；
+ * 服务端负责 Fun-ASR + 自适应中文 EOT + VoiceAgent + CosyVoice 流式级联与会话编排。
  *
  *   http server  ──  静态文件 / API  ──►  public/
  *   ws server    ──  /ws             ──►  VoiceSession
@@ -17,24 +17,33 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 import { loadConfig } from "./config.js";
-import { VoiceSession } from "./voice-session.js";
+import { VoiceSession, type MicProfile } from "./voice-session.js";
 
-// Node 24+ 原生加载 .env（零依赖；文件不存在时静默跳过）
+// Node 22+ 原生加载 .env（零依赖；文件不存在时静默跳过）
 try { (process as any).loadEnvFile?.(); } catch { /* no .env */ }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, "../public");
 
 const config = loadConfig();
+const activeSessions = new Set<VoiceSession>();
 
 const server = http.createServer((req, res) => {
-  if (req.url === "/health") {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, engine: "voxkit" }));
+  const urlPath = (req.url ?? "/").split("?")[0];
+
+  if (urlPath === "/health") {
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        engine: "voxkit",
+        activeSessions: activeSessions.size,
+      }),
+    );
     return;
   }
-  if (req.url === "/api/capability") {
-    res.writeHead(200, { "content-type": "application/json" });
+  if (urlPath === "/api/capability") {
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(
       JSON.stringify({
         engine: "voxkit",
@@ -56,6 +65,20 @@ const server = http.createServer((req, res) => {
           residualMultiplier: config.aecResidualMultiplier,
           coldstartInitialBoost: config.coldstartInitialBoost,
           coldstartTauMs: config.coldstartTauMs,
+        },
+        noisyGate: {
+          floorRms: config.noisyGateFloorRms,
+          ambientMultiplier: config.noisyGateAmbientMultiplier,
+          preRollMs: config.noisyGatePreRollMs,
+          hangoverMs: config.noisyGateHangoverMs,
+          speechActivityRmsThreshold: config.speechActivityRmsThreshold,
+        },
+        eot: {
+          completeMs: config.eotCompleteMs,
+          mediumMs: config.eotMediumMs,
+          incompleteMs: config.eotIncompleteMs,
+          monologueBoostMs: config.eotMonologueBoostMs,
+          maxWaitMs: config.eotMaxWaitMs,
         },
       }),
     );
@@ -100,16 +123,26 @@ function serveStatic(req: http.IncomingMessage, res: http.ServerResponse): void 
 
 const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 64 * 1024 });
 
-wss.on("connection", (socket) => {
-  const session = new VoiceSession(socket, config);
-  console.log(`[voice-session] ${session.id} connected`);
+wss.on("connection", (socket, req) => {
+  const parsedUrl = new URL(req.url ?? "/ws", `http://${req.headers.host ?? "localhost"}`);
+  const micProfileParam = parsedUrl.searchParams.get("micProfile");
+  const micProfile: MicProfile = micProfileParam === "noisy" ? "noisy" : "quiet";
+
+  let session!: VoiceSession;
+  session = new VoiceSession(socket, config, {
+    micProfile,
+    onClosed: () => activeSessions.delete(session),
+  });
+  activeSessions.add(session);
+  console.log(`[voice-session] ${session.id} connected (micProfile=${micProfile}, active=${activeSessions.size})`);
 
   socket.on("message", (data, isBinary) => {
     session.onBrowserMessage(data as Buffer, isBinary);
   });
   socket.on("close", () => {
     session.onBrowserClose();
-    console.log(`[voice-session] ${session.id} closed`);
+    activeSessions.delete(session);
+    console.log(`[voice-session] ${session.id} closed (active=${activeSessions.size})`);
   });
   socket.on("error", (err) => {
     console.error(`[voice-session] ${session.id} socket error:`, err.message);
@@ -117,6 +150,7 @@ wss.on("connection", (socket) => {
 
   void session.start().catch((err) => {
     console.error(`[voice-session] ${session.id} start failed:`, err);
+    activeSessions.delete(session);
   });
 });
 
@@ -126,21 +160,23 @@ server.listen(config.port, () => {
   console.log("─".repeat(64));
   console.log(`  HTTP  : http://localhost:${config.port}`);
   console.log(`  WS    : ws://localhost:${config.port}/ws`);
-  console.log(`  ASR   : ${config.asrModel} @ ${config.asrSampleRate}Hz (max_silence=${config.asrMaxSentenceSilenceMs}ms)`);
+  console.log(`  ASR   : ${config.asrModel} @ ${config.asrSampleRate}Hz (max_silence=${config.asrMaxSentenceSilenceMs}ms, noise=${config.asrSpeechNoiseThreshold}/${config.asrNoisySpeechNoiseThreshold})`);
+  console.log(`  EOT   : complete=${config.eotCompleteMs}ms, medium=${config.eotMediumMs}ms, incomplete=${config.eotIncompleteMs}ms (+${config.eotMonologueBoostMs}ms, cap=${config.eotMaxWaitMs}ms)`);
   console.log(`  Agent : ${config.agentType} (${config.agentModel})`);
   console.log(`  TTS   : ${config.cosyvoiceModel} (voice=${config.cosyvoiceVoice})`);
   console.log(`  DashScope : ${config.dashscopeApiKey ? "✅" : "❌"}  Agent Key : ${config.agentApiKey ? "✅" : "❌"}`);
   console.log("─".repeat(64));
 });
 
-// 快速退出：pi session / ASR / TTS 的优雅关闭较慢，dev 模式（tsx watch）等不及 5s 会反复 force kill。
-// 收到信号后给 300ms 尝试关 server，然后强制退，避免噪音。生产环境建议走容器 SIGTERM 信号。
+// 快速退出：收到信号后尝试关闭活跃会话和 server，300ms 后强制退出。
 let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log("\n正在关闭…");
-  // 尽力关 server（接受可能失败），300ms 后强制退
+  for (const session of [...activeSessions]) {
+    session.forceClose("server_shutdown");
+  }
   try { server.close(); } catch { /* noop */ }
   try { wss.close(); } catch { /* noop */ }
   setTimeout(() => process.exit(0), 300).unref();
