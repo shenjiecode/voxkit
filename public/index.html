@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VoxKit · 浏览器全双工语音对话框架</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">◈ VoxKit <span class="tag">full-duplex · webrtc-aec</span></div>
+    <div class="meta" id="capability">加载中…</div>
+  </header>
+
+  <main class="layout">
+    <section class="panel primary">
+      <div class="status-row">
+        <span class="state-dot" id="stateDot"></span>
+        <span class="state-text" id="stateText">未连接</span>
+        <span class="activity" id="activity"></span>
+      </div>
+
+      <div class="orb-wrap">
+        <button id="orb" class="orb" disabled>
+          <span class="orb-icon" id="orbIcon">▶</span>
+        </button>
+        <div class="orb-label" id="orbLabel">点击开始语音对话</div>
+      </div>
+
+      <div class="meters">
+        <div class="meter">
+          <div class="meter-label">麦克风</div>
+          <div class="meter-bar"><div class="meter-fill" id="micMeter"></div></div>
+          <div class="meter-vad" id="vadIndicator" title="本地打断检测">VAD</div>
+        </div>
+        <div class="meter-rms" id="micRms">rms=0.000</div>
+        <div class="meter">
+          <div class="meter-label">AI 外放</div>
+          <div class="meter-bar"><div class="meter-fill" id="outMeter"></div></div>
+        </div>
+      </div>
+
+      <div class="transcript">
+        <div class="t-block user">
+          <div class="t-role">你 <span class="t-sub" id="userSub">(等待说话…)</span></div>
+          <div class="t-text" id="userText"></div>
+        </div>
+        <div class="t-block assistant">
+          <div class="t-role">AI <span class="t-sub" id="assistantSub">(等待回复…)</span></div>
+          <div class="t-text" id="assistantText"></div>
+        </div>
+
+        <form class="text-input" id="textForm">
+          <input
+            type="text"
+            id="textInput"
+            placeholder="或在这里输入文字（也会进入同一对话）"
+            autocomplete="off"
+          />
+          <button type="submit">发送</button>
+        </form>
+      </div>
+    </section>
+
+    <aside class="panel debug">
+      <div class="debug-head">
+        <h3>事件流</h3>
+        <label class="toggle">
+          <input type="checkbox" id="rawToggle" /> 显示 raw
+        </label>
+        <button id="clearLog" class="link">清空</button>
+      </div>
+      <div class="log" id="log"></div>
+    </aside>
+  </main>
+
+  <footer class="hint">
+    三段流式级联：浏览器 PCM16 16kHz → Fun-ASR 实时字幕 → 可插拔 VoiceAgent (LLM) → CosyVoice 流式合成 PCM16 24kHz → WebRTC Loopback AEC 播放。
+    不戴耳机也可自然随时打断；非 Omni 模型，全链路可控。
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

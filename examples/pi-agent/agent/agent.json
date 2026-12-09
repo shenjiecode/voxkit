@@ -1,0 +1,10 @@
+{
+  "id": "tide-voice",
+  "name": "潮汐 · OPC 一对一深度访谈（语音 + pi）",
+  "runtime": "conversation",
+  "persistence": "durable",
+  "extension": "./extensions/index.ts",
+  "definition": "./extensions/config.ts",
+  "defaultModel": "deepseek/deepseek-v4-flash",
+  "builtinTools": []
+}

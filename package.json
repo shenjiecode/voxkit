@@ -1,0 +1,46 @@
+{
+  "name": "voxkit",
+  "version": "0.1.0",
+  "description": "浏览器全双工语音框架 — 非 Omni 级联 (ASR + LLM + TTS) + WebRTC Loopback AEC 免耳机消回声 + 自适应随时打断 + 可插拔 VoiceAgent",
+  "type": "module",
+  "main": "server/index.ts",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shenjiecode/voxkit.git"
+  },
+  "homepage": "https://github.com/shenjiecode/voxkit#readme",
+  "bugs": {
+    "url": "https://github.com/shenjiecode/voxkit/issues"
+  },
+  "author": "shenjiecode",
+  "keywords": [
+    "voice-agent",
+    "full-duplex",
+    "webrtc",
+    "aec",
+    "barge-in",
+    "asr",
+    "tts",
+    "llm",
+    "streaming-audio",
+    "realtime-voice"
+  ],
+  "scripts": {
+    "dev": "tsx watch server/index.ts",
+    "start": "tsx server/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.0",
+    "typescript": "^5.9.3"
+  },
+  "license": "MIT"
+}
